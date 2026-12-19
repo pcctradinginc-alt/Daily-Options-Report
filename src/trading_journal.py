@@ -723,7 +723,7 @@ def update_due_outcomes(cfg: dict, max_updates: int = 50) -> int:
 def _target_move_ok(direction: str | None, underlying_entry: float | None,
                     underlying_now: float | None, required_move_pct: float | None) -> bool:
     """True, wenn das Underlying mind. required_move_pct in Zielrichtung gelaufen ist."""
-    if not underlying_entry or underlying_entry <= 0 or underlying_now is None or required_move_pct is None:
+    if not underlying_entry or underlying_entry <= 0 or underlying_now is None or underlying_now <= 0 or required_move_pct is None:
         return False
     move = (underlying_now - underlying_entry) / underlying_entry * 100.0
     if str(direction).upper() == "CALL":

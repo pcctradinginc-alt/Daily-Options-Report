@@ -1,29 +1,16 @@
-"""
-payoff_sim.py — Kalibrier-/Validierungs-Harness für die Payoff-Geometrie (reine Standard-Lib).
-
-KEIN Alpha-Beweis (die Live-Win-Rate braucht n>=30 echte Trades). Dieses Werkzeug zeigt unter
-EXPLIZITEN Annahmen, wie sich die Exit-/Spread-Regeln *mechanisch* auf Win-Rate/EV/Profit-Factor
-auswirken — damit Schwellen evidenzbasiert statt nach Bauchgefühl kalibriert werden.
-
-Drei Analysen (CLI):
-  python tools/payoff_sim.py compare    # OLD- vs NEW-config (Spread-Cap, spread-aware Exits, Time-Stop)
-  python tools/payoff_sim.py frontier   # Breakeven: welche Signal-Güte (p, J) macht PF > 1?
-  python tools/payoff_sim.py all        # beides (Default)
-
-Modell: Black-Scholes-Fair-Value (r=0) als "Mid"; bid=mid*(1-s/2), ask=mid*(1+s/2). Entry=ask
-(= conservative_entry der Live-Logik), Tages-Marks am BID (wie resolve_open_trades). Pro Tag erst
-TP/SL (Bid-Return), dann Time-Stop. Underlying GBM (sigma=IV). Katalysator = Sprung (+/-J% über
-3 Tage) mit Trefferquote p — weil eine Event-Strategie auf Sprünge setzt, nicht auf konstanten Drift.
-
-Spiegelt die Live-Schwellen aus src/rules.py (spread-aware Exits, Caps) bewusst nach, ohne den
-App-Graph zu importieren (torch/sklearn-frei, schnell, überall lauffähig).
-"""
+"""Synthetic stress scenarios, not a backtest. For the actual strategy simulator
+run 'python src/main.py --mode replay'. NEW shares execution, fees and expiry
+rules with the study. OLD is the historical comparison only."""
 from __future__ import annotations
 
 import math
 import random
 import statistics
 import sys
+
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
+from study import exit_rule, SLIP, FEE
 
 STEP_H = 24
 MAX_HOLD_DAYS = 10
@@ -95,13 +82,13 @@ def simulate(cfg, cand, mu, rng, n_paths, p_correct=None, jump_pct=0.0):
     if mid0 <= 0.02:
         return None
     half0 = mid0 * s / 2.0
-    entry = mid0 + half0
+    entry = mid0 + half0 + (SLIP if cfg is NEW else 0)
     tp, sl = (spread_aware_thresholds(entry, mid0, half0) if cfg["spread_aware"]
               else (0.50, 0.30))
     dt = STEP_H / 24.0 / 365.0
     sig_step = sigma * math.sqrt(dt)
     base_drift = (mu - 0.5 * sigma * sigma) * dt
-    n_days = min(dte, MAX_HOLD_DAYS)
+    n_days = dte if cfg is NEW else min(dte, MAX_HOLD_DAYS)
 
     rets = []
     for _ in range(n_paths):
@@ -116,6 +103,13 @@ def simulate(cfg, cand, mu, rng, n_paths, p_correct=None, jump_pct=0.0):
             T = max(1e-6, (dte - day) / 365.0)
             mid = bs_price(S, K, T, sigma, is_call)
             bid = max(0.0, mid - mid * s / 2.0)
+            if cfg is NEW:
+                move=(S/S0-1)*(1 if is_call else -1)
+                ret=((max(0,bid-SLIP)-entry)*100-FEE)/(entry*100)
+                if exit_rule(entry,bid,day*STEP_H,move,dte,day>=dte):
+                    exit_ret=ret
+                    break
+                continue
             ret = bid / entry - 1.0
             if ret >= tp or ret <= -sl:
                 exit_ret = ret; break
@@ -150,7 +144,7 @@ def run_config(cfg, cands, mu, rng, n_paths, p_correct=None, jump_pct=0.0):
 
 
 OLD = {"cap_pct": 8.0, "spread_aware": False, "time_stop_h": 24}
-NEW = {"cap_pct": 5.0, "spread_aware": True, "time_stop_h": 36}
+NEW = {"cap_pct": 5.0, "spread_aware": False}
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────
@@ -172,7 +166,7 @@ def cmd_frontier(seed=12345, n_paths=3000):
     cands = build_candidates(random.Random(seed), 50)
     Js, ps = [3, 5, 8, 12], [0.50, 0.55, 0.60, 0.65]
     print("Breakeven-Frontier (NEW): Profit-Factor je (Trefferquote p, Katalysator-Move J%)")
-    print("PF > 1.00 = profitabel -> die messbare Anforderung an die Signal-Güte für Alpha.\n")
+    print("Hypothetische Pfade, keine Schätzung der Signalqualität.\n")
     print("   p\\J " + "".join(f"{j:>7}%" for j in Js))
     for p in ps:
         row = [run_config(NEW, cands, 0.0, random.Random(seed + 7), n_paths, p, J)["profit_factor"]

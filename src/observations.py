@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from study import ARMS, choose, contract, live_bid, number, recent, spot
+from extensions import clusters, context, relative_value, revisions
+from study import ARMS, FEE, SLIP, choose, contract, live_bid, number, recent, spot
 
 UTC = timezone.utc
 BASE = "https://api.tradier.com/v1/markets/"
@@ -53,6 +54,18 @@ COMPANIES.update(
     PYPL="PayPal",
     CCL="Carnival",
     RIVN="Rivian",
+)
+COMPANIES.update(
+    GM="General Motors",
+    JPM="JPMorgan",
+    WFC="Wells Fargo",
+    GS="Goldman Sachs",
+    MS="Morgan Stanley",
+    TMUS="T-Mobile",
+    MRK="Merck",
+    BMY="Bristol Myers Squibb",
+    LYFT="Lyft",
+    UAL="United Airlines",
 )
 EVENTS = {
     "C": (
@@ -112,6 +125,7 @@ class Markets:
         )
         self.errors = Counter()
         self.count = 0
+        self.closes = {}
 
     def get(self, path, **params):
         if self.count >= 110:
@@ -136,7 +150,7 @@ class Markets:
         result = {}
         for i in range(0, len(names), 40):
             data = self.get(
-                "quotes", symbols=",".join(names[i : i + 40]), greeks="false"
+                "quotes", symbols=",".join(names[i : i + 40]), greeks="true"
             )
             for q in items((data.get("quotes") or {}).get("quote")):
                 result[q["symbol"]] = q
@@ -147,15 +161,17 @@ class Markets:
             "history",
             symbol=t,
             interval="daily",
-            start=str(day - timedelta(days=55)),
+            start=str(day - timedelta(days=260)),
             end=str(day - timedelta(days=1)),
         )
         rows = sorted(
             items((h.get("history") or {}).get("day")), key=lambda x: x["date"]
         )
-        closes = [number(r["close"]) for r in rows if r["date"] < str(day)][-21:]
-        if len(closes) != 21 or min(closes) <= 0:
+        closes = [number(r["close"]) for r in rows if r["date"] < str(day)][-161:]
+        if len(closes) < 21 or min(closes) <= 0:
             return 0
+        self.closes[t] = closes
+        closes = closes[-21:]
         return statistics.stdev(
             math.log(b / a) for a, b in zip(closes, closes[1:])
         ) * math.sqrt(252)
@@ -184,9 +200,13 @@ def observe(api, state, slot, ts, articles, clock=time.time):
     day = datetime.fromtimestamp(ts, UTC).date()
     active = [t for t in state["active"] if t["expiry"] >= str(day)]
     news = events(articles, ts)
-    extra = sorted(
-        set(news) - set(CORE), key=lambda t: (min(v[1] for v in news[t].values()), t)
-    )[:4]
+    current = revisions(articles, COMPANIES, ts)
+    history = [row for h in state["history"] for row in h["revisions"]]
+    analysts = clusters(history + current, ts)
+    ages = {t: min(v[1] for v in ns.values()) for t, ns in news.items()}
+    for t, (_, age) in analysts.items():
+        ages[t] = min(age, ages.get(t, 24))
+    extra = sorted(set(ages) - set(CORE), key=lambda t: (ages[t], t))[:4]
     names = CORE + extra
     symbols = set(names + ["SPY", "VIX"]) | {t["ticker"] for t in active}
     quotes = api.quotes(symbols)
@@ -208,12 +228,35 @@ def observe(api, state, slot, ts, articles, clock=time.time):
     # Recheck underlying and exits after chain download. Never use a future quote.
     final = api.quotes(symbols | {t["symbol"] for t in active})
     now = int(clock())
+    now_news = events(articles, now)
+    analysts = clusters(history + current, now)
+
+    def stock(t):
+        quote = final.get(t, {})
+        if spot(quote, now):
+            return dict(bid=number(quote["bid"]), ask=number(quote["ask"]))
+
+    prices = {}
+    for t in names:
+        price = spot(final.get(t, {}), now)
+        if price:
+            prices[t] = dict(
+                spot=price,
+                iv={
+                    row["symbol"]: number((row.get("greeks") or {}).get("mid_iv"))
+                    for row in chains.get(t, [])
+                    if row.get("symbol")
+                    and number((row.get("greeks") or {}).get("mid_iv")) > 0
+                },
+            )
     marks = {}
     for t in active:
         sym = t["symbol"]
         marks[sym] = dict(
             bid=live_bid(final.get(sym, {}), now),
             spot=spot(final.get(t["ticker"], {}), now),
+            stock=stock(t["ticker"]),
+            iv=number((final.get(sym, {}).get("greeks") or {}).get("mid_iv")),
         )
     universe = {}
     total = 0
@@ -235,11 +278,17 @@ def observe(api, state, slot, ts, articles, clock=time.time):
                 if c:
                     grid[c["symbol"]] = c
         if grid:
+            for c in grid.values():
+                c["relative"] = relative_value(
+                    c, price, getattr(api, "closes", {}).get(t, []), FEE, SLIP
+                )
             universe[t] = dict(
                 spot=price,
                 gap=price / prev - 1,
                 rv=rv[t],
-                news=news.get(t, {}),
+                news=now_news.get(t, {}),
+                stock=stock(t),
+                context=context(state, now_news, t, now, price, analysts),
                 options=list(grid.values()),
             )
     faults = []
@@ -261,6 +310,8 @@ def observe(api, state, slot, ts, articles, clock=time.time):
         slot=slot,
         ts=now,
         marks=marks,
+        prices=prices,
+        revisions=current,
         universe=universe,
         regime=regime,
         health=faults,

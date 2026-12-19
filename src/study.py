@@ -4,6 +4,8 @@ import hashlib
 import math
 from datetime import datetime, timezone
 
+from extensions import equity_result, extra
+
 UTC = timezone.utc
 BOOK = 10000
 FEE = 1.30
@@ -15,6 +17,11 @@ NAMES = dict(
     D="Prognosen",
     E="Niedrige IV/RV",
     F="Zufall",
+    G="Historische Auszahlung",
+    H="Quartalszahlen nach IV-Rückgang",
+    I="Verzögerte Reaktion bei niedriger IV",
+    J="Brancheneffekt",
+    K="Analystenrevisionen",
 )
 # One variable at a time. Only 'base' is confirmatory.
 ARMS = {
@@ -30,7 +37,7 @@ ARMS = {
 # 2027 discovery; 2028+ holdout has a fixed time boundary, independent of P&L.
 SPLIT = "2028-01-01"
 LIMIT = 200
-VERSION = "options-v2.0"
+VERSION = "options-v2.1"
 
 
 def number(value):
@@ -102,6 +109,7 @@ def contract(q, now, budget):
         expiry=q["expiration_date"],
         dte=dte,
         delta=abs(delta),
+        strike=number(q.get("strike")),
         side=side,
         iv=number(greeks.get("mid_iv")),
         bid=bid,
@@ -171,9 +179,16 @@ def select(slot, universe, arm):
             c = choose(info["options"], days, delta, side)
             if not c:
                 continue
-            c = dict(c, ticker=ticker, start=info["spot"], age=None)
+            c = dict(
+                c,
+                ticker=ticker,
+                start=info["spot"],
+                age=None,
+                stock_open=info.get("stock"),
+            )
             proposals["F"].append(c)
             sign = 1 if side == "call" else -1
+            extra(proposals, c, info, sign)
             continuation = sign * gap
             if continuation >= 0.02:
                 proposals["A"].append((continuation, c))
@@ -183,7 +198,18 @@ def select(slot, universe, arm):
                 proposals["E"].append((1 - c["iv"] / info["rv"], c))
             for strategy, (direction, age) in info["news"].items():
                 if direction == sign and 0 <= age <= 24:
-                    proposals[strategy].append((-age, dict(c, age=age)))
+                    proposals[strategy].append(
+                        (
+                            -age,
+                            dict(
+                                c,
+                                age=age,
+                                pre_move=info.get("context", {})
+                                .get("moves", {})
+                                .get(strategy),
+                            ),
+                        )
+                    )
     picks = {}
     for s, choices in proposals.items():
         if s == "F":
@@ -211,7 +237,9 @@ def select(slot, universe, arm):
 
 
 def empty():
-    return dict(trades=[], active=[], realized={}, curve=[], runs=[], seen=set())
+    return dict(
+        trades=[], active=[], realized={}, curve=[], runs=[], seen=set(), history=[]
+    )
 
 
 def value(t):
@@ -252,7 +280,13 @@ def advance(state, snap):
             )
         )
         if reason:
-            t.update(exit=reason, closed=now)
+            t.update(
+                exit=reason,
+                closed=now,
+                stock_net=equity_result(t, q, now) if not expired else None,
+                post_move=move if not expired else None,
+                end_iv=q.get("iv") if not expired else None,
+            )
             state["last_closed"].append(dict(t))
             k = t["book"]
             state["realized"][k] = state["realized"].get(k, 0) + value(t) - FEE
@@ -292,6 +326,14 @@ def advance(state, snap):
         if t["arm"] == "base" and t["strategy"] in nav:
             nav[t["strategy"]] += value(t) - FEE
     state["curve"].append(nav)
+    state["history"] = [x for x in state["history"] if 0 < now - x["ts"] <= 7 * 86400]
+    state["history"].append(
+        dict(ts=now, prices=snap.get("prices", {}), revisions=snap.get("revisions", []))
+    )
     state["runs"].append(
-        {k: v for k, v in snap.items() if k not in ("universe", "marks")}
+        {
+            k: v
+            for k, v in snap.items()
+            if k not in ("universe", "marks", "prices", "revisions")
+        }
     )

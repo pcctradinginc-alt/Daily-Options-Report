@@ -37,7 +37,7 @@ def drawdown(values):
 def lower_bound(pairs):
     """Approximate one-sided, cluster robust mean bound, grouped in 28-day periods.
 
-    2.576 ~ 99.5% one-sided (Bonferroni for 5 strategies x 2 endpoints).
+    2.808 ~ 99.75% one-sided (Bonferroni for 10 strategies x 2 endpoints).
     Small samples receive no inference. Assumes approximately independent blocks.
     """
     if not pairs:
@@ -50,7 +50,7 @@ def lower_bound(pairs):
     if k < 20:
         return None
     se = math.sqrt(k / (k - 1) * sum(r * r for r in residual.values())) / len(pairs)
-    return avg - 2.576 * se
+    return avg - 2.808 * se
 
 
 def confirm(rows, refs, asof):
@@ -107,6 +107,74 @@ def breakdown(groups):
     return result + [""]
 
 
+def paired_stock(base):
+    lines = [
+        "## L · Aktie und Option beim selben Signal",
+        "",
+        "Durchschnitt in USD je vollständigem Paar. Die Aktienposition folgt dem Ausstieg der Option. Bei Puts ist der Vergleich eine modellierte Shortposition. Fehlende Kurse werden separat gezählt.",
+        "",
+        "| Signal | Paare | Ohne Paar | Ø Option netto | Ø Aktie netto | Ø Vorteil Option | Richtung richtig, Option im Minus |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for s, group in base.items():
+        done = [t for t in group if t.get("exit")]
+        matched = [
+            t for t in done if not t["missing"] and t.get("stock_net") is not None
+        ]
+        option = statistics.mean(value(t) - FEE for t in matched) if matched else None
+        stock = statistics.mean(t["stock_net"] for t in matched) if matched else None
+        lost = sum((t.get("post_move") or 0) > 0 and value(t) < FEE for t in matched)
+        delta = option - stock if matched else None
+        lines.append(
+            f"| {s} | {len(matched)} | {len(done) - len(matched)} | {fmt(option)} | {fmt(stock)} | {fmt(delta)} | {lost} |"
+        )
+    return lines + [""]
+
+
+def dependencies(state, base):
+    daily = defaultdict(dict)
+    repeated = defaultdict(list)
+    for s, group in base.items():
+        seen = set()
+        for t in group:
+            key = t["ticker"], t["day"]
+            repeated[
+                s + (" · Wiederholung" if key in seen else " · erster Einstieg")
+            ].append(t)
+            seen.add(key)
+    out = [
+        "## Abhängigkeit der Basisdepots",
+        "",
+        "Erster Einstieg und Folgepositionen je Basiswert und UTC-Tag. Korrelation der täglichen Depotwertänderungen ab 20 gemeinsamen aktiven Tagen. Angezeigt werden die fünf stärksten Zusammenhänge nach Betrag.",
+        "",
+    ]
+    for r, nav in zip(state["runs"], state["curve"]):
+        daily[r["slot"][:10]] = nav
+    previous = dict.fromkeys(NAMES, BOOK)
+    changes = []
+    for nav in daily.values():
+        changes.append({s: nav[s] - previous[s] for s in NAMES})
+        previous = nav
+    corrs = []
+    for s in NAMES:
+        for other in NAMES:
+            if other <= s:
+                continue
+            pairs = [(d[s], d[other]) for d in changes if d[s] and d[other]]
+            if len(pairs) >= 20:
+                x, y = zip(*pairs)
+                if len(set(x)) > 1 and len(set(y)) > 1:
+                    corrs.append((statistics.correlation(x, y), s, other, len(x)))
+    if not corrs:
+        out += ["Noch keine auswertbaren Korrelationspaare.", ""]
+    else:
+        out += [
+            f"- {s}/{other} · {corr:.2f} bei {n} gemeinsamen Tagen"
+            for corr, s, other, n in sorted(corrs, key=lambda row: -abs(row[0]))[:5]
+        ] + [""]
+    return out + breakdown(repeated)
+
+
 def report(state):
     runs = state["runs"]
     rows = defaultdict(list)
@@ -119,7 +187,7 @@ def report(state):
     )
     nav = state["curve"][-1] if runs else dict.fromkeys(NAMES, BOOK)
     lines = [
-        "# Optionsforschung · v2",
+        "# Optionsforschung · v2.1",
         "",
         f"Stand {runs[-1]['slot'] if runs else 'vor dem ersten Börsenlauf'} UTC · {len(runs)} Beobachtungen · {sum(bool(r['health']) for r in runs)} mit Datenlücken",
         "",
@@ -160,7 +228,7 @@ def report(state):
         "| Signal | Paare | Ø Signal | Ø Referenz | Ø Vorteil |",
         "|---|---:|---:|---:|",
     ]
-    for s in "ABCDE":
+    for s in "ABCDEGHIJK":
         refs = {t["slot"]: t for t in rows["ref" + s + "/base"] if t.get("exit")}
         pairs = [
             (t, refs[t["slot"]])
@@ -184,13 +252,14 @@ def report(state):
         "| Strategie | Abschlüsse | Paare | Ø Vorteil | Untergrenze netto | Untergrenze Vorteil | Status |",
         "|---|---:|---:|---:|---:|---:|---|",
     ]
-    for s in "ABCDE":
+    for s in "ABCDEGHIJK":
         n, k, d, g, a, status = confirm(
             base[s],
             {t["slot"]: t for t in rows["ref" + s + "/base"]},
             runs[-1]["slot"][:10] if runs else "",
         )
         lines.append(f"| {s} | {n} | {k} | {fmt(d)} | {fmt(g)} | {fmt(a)} | {status} |")
+    lines += [""] + paired_stock(base) + dependencies(state, base)
     lines += ["", "## Monatsbilanz nach Einstiegsmonat · Basis", ""]
     months = defaultdict(list)
     cuts = defaultdict(list)
@@ -199,6 +268,28 @@ def report(state):
             months[t["day"][:7] + " · " + s].append(t)
             for tag in [t["side"], t["regime"], "UTC " + t["slot"][-4:][:2] + " Uhr"]:
                 cuts[s + " · " + tag].append(t)
+            cuts[
+                s
+                + (" · Spread unter 2 %" if t["spread"] < 0.02 else " · Spread ab 2 %")
+            ].append(t)
+            if t.get("pre_move") is not None:
+                cuts[
+                    s
+                    + (
+                        " · Reaktion bis 1 %"
+                        if abs(t["pre_move"]) <= 0.01
+                        else " · Reaktion über 1 %"
+                    )
+                ].append(t)
+            if t.get("exit"):
+                iv = "IV fehlt"
+                if t.get("end_iv") and t["iv"] > 0:
+                    iv = (
+                        "IV mindestens 5 Punkte gefallen"
+                        if t["end_iv"] <= t["iv"] - 0.05
+                        else "IV sonst"
+                    )
+                cuts[s + " · " + iv].append(t)
             if t["age"] is not None:
                 cuts[s + (" · bis 6 h" if t["age"] <= 6 else " · über 6 h")].append(t)
     lines += breakdown(months) + [
@@ -214,7 +305,7 @@ def report(state):
         }
     )
     lines += [
-        "## Richtung, Marktphase, Uhrzeit und Nachrichtenalter · Basis",
+        "## Richtung, Marktphase, Uhrzeit, Meldungen, Spread und IV · Basis",
         "",
     ] + breakdown(cuts)
     lines += ["## Datenqualität", ""]

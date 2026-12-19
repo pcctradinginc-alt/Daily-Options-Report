@@ -37,6 +37,8 @@ def preflight(api):
     if not quotes.get("VIX", {}).get("last"):
         raise RuntimeError("VIX unavailable")
     day = datetime.now(timezone.utc).date()
+    if not api.history("SPY", day) or len(api.closes["SPY"]) < 110:
+        raise RuntimeError("Historical check failed")
     chain = list(api.options("SPY", day))
     if not any(
         all(
@@ -48,6 +50,7 @@ def preflight(api):
                 "bidsize",
                 "asksize",
                 "contract_size",
+                "strike",
                 "expiration_date",
                 "greeks",
             )
@@ -55,6 +58,15 @@ def preflight(api):
         for q in chain
     ):
         raise RuntimeError("No compatible option chains")
+    sample = [q["symbol"] for q in chain if (q.get("greeks") or {}).get("mid_iv")][:3]
+    if not sample or not any(
+        (q.get("greeks") or {}).get("mid_iv") for q in api.quotes(sample).values()
+    ):
+        print(
+            "::warning::Option IV unavailable at preflight. IV analyses require valid data."
+        )
+    else:
+        print("Historical data and option IV fields verified")
     if not fetch_all_feeds():
         raise RuntimeError("RSS preflight failed")
     print(

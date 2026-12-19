@@ -1,0 +1,47 @@
+name: Options research
+on:
+  schedule:
+    - cron: '37 15 * * 1-5'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/research.yml']
+
+permissions:
+  contents: write
+concurrency:
+  group: paper-ledger
+  cancel-in-progress: false
+
+jobs:
+  research:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests feedparser 'exchange-calendars>=4.5,<5' pytest
+      - run: python -m pytest -q tests/test_research.py
+      - name: Scan and mark open paper trades
+        id: scan
+        env:
+          TRADIER_TOKEN: ${{ secrets.TRADIER_TOKEN }}
+          FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python src/main.py
+      - name: Persist validated ledger even if new signals failed
+        if: always() && steps.scan.outcome != 'skipped' && !cancelled()
+        run: |
+          PYTHONPATH=src JOURNAL_DB_PATH="$RUNNER_TEMP/check.db" python -c 'from pathlib import Path; from research import restore; restore(Path("research"))'
+          git add -- research/*.jsonl research/manifest.json research/README.md
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Update simulated options ledger #${{ github.run_number }}"
+          git pull --rebase origin main
+          git push origin HEAD:main

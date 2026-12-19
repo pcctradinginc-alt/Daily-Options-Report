@@ -13,7 +13,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_KEYS = ["anthropic_api_key", "tradier_token"]
+REQUIRED_KEYS = ["tradier_token"]
 
 try:
     import yaml
@@ -55,7 +55,6 @@ def load_config() -> dict:
             logger.error("Fehler beim Laden von config.yaml: %s", e)
 
     env_map = {
-        "ANTHROPIC_API_KEY": "anthropic_api_key",
         "TRADIER_TOKEN":     "tradier_token",
         "FINNHUB_KEY":       "finnhub_key",
         "ALPHA_VANTAGE_KEY": "alpha_vantage_key",

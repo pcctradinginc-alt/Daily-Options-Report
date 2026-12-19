@@ -13,12 +13,6 @@ from typing import Dict, List, Optional
 import feedparser
 import requests
 
-# Optional: FinBERT
-try:
-    from finbert_sentiment import get_finbert_sentiment_batch
-except ImportError:
-    get_finbert_sentiment_batch = None
-
 # Ticker-Universum
 try:
     from universe import get_known_tickers, STATIC_ETFS
@@ -60,21 +54,8 @@ EVENT_ALPHA = {
     "fda_approval": 85, "phase_3": 80, "merger": 82, "acquisition": 82,
     "activist_entry": 80, "guidance_raise": 75, "earnings_beat": 72,
     "8k_material_event": 70, "insider_filing": 60, "wire_strong": 60,
-    "buyback": 58, "passive_stake": 55, "sec_filing": 50, "news_standard": 40,
+    "buyback": 58, "passive_stake": 55, "sec_filing": 50, "news_standard": 40, "negative_event": 72,
 }
-
-# ==================== SYSTEM PROMPT ====================
-SYSTEM_PROMPT = """Du bist ein hochdisziplinierter Options-Trading-Bot.
-
-Antworte **ausschließlich** mit einer einzigen Zeile im exakt folgenden Format:
-TICKER_SIGNALS:BRK.B:CALL:HIGH:T3:45DTE,PLTR:CALL:MED:T2:30DTE
-
-Oder genau: TICKER_SIGNALS:NONE
-
-Regeln:
-- Maximal 3 Signale
-- Nur echte Ticker aus den gelieferten Clustern
-- Kein Markdown, kein zusätzlicher Text, keine Erklärung"""
 
 # Caches
 _KNOWN_TICKERS_CACHE: Optional[set] = None
@@ -259,6 +240,7 @@ def fetch_all_feeds() -> list[dict]:
                     seen.add(key)
 
                     articles.append({
+                        "published": entry.get("published_parsed") or entry.get("updated_parsed"),
                         "title": title,
                         "link": link,
                         "summary": summary,
@@ -409,7 +391,9 @@ def cluster_articles(articles: List[Dict], earnings_map: Dict) -> List[Dict]:
         # news_standard-Floor (40), damit sie min_news_alpha (55) überhaupt erreichen können.
         # NUR auf dem generischen News-Pfad — strukturierte Signale (SEC 8-K/13D, Wire)
         # behalten ihre eigene (höhere) Einstufung und werden nie herabgestuft.
-        if event_type == "news_standard":
+        if re.search(r"\b(cuts guidance|lowers outlook|misses estimates|earnings miss|fda rejects|trial fails|profit warning|cuts forecast)\b", art["title"], re.I):
+            event_type, conf = "negative_event", 7.5
+        elif event_type == "news_standard":
             lower_title = art["title"].lower()
             if any(x in lower_title for x in ["fda", "approval", "phase 3"]):
                 event_type, conf = "fda_approval", 8.5
@@ -440,58 +424,6 @@ def cluster_articles(articles: List[Dict], earnings_map: Dict) -> List[Dict]:
     clusters = sorted(ticker_signals.values(), key=lambda x: x["confidence_score"], reverse=True)
     logger.info("Cluster erstellt: %d Ticker", len(clusters))
     return clusters
-
-
-def format_clusters_for_claude(clusters: List[Dict]) -> str:
-    """Wird von main.py benötigt"""
-    if not clusters:
-        return "Keine relevanten News-Cluster heute."
-    lines = ["Aktuelle High-Conviction News-Cluster:"]
-    for c in clusters[:12]:
-        lines.append(f"{c['ticker']}: {c['headline_repr']} (conf={c['confidence_score']})")
-    return "\n".join(lines)
-
-
-# ==================== CLAUDE ====================
-def run_claude(cluster_text: str, market_time: str, market_status: str, api_key: str) -> str:
-    if not api_key:
-        logger.error("ANTHROPIC_API_KEY fehlt")
-        return "TICKER_SIGNALS:NONE"
-
-    user_message = f"Marktzeit: {market_time}\nMarktstatus: {market_status}\n\n{cluster_text}"
-
-    try:
-        r = requests.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json={
-                "model": "claude-sonnet-4-6",
-                "max_tokens": 800,
-                "temperature": 0.0,
-                "system": SYSTEM_PROMPT,
-                "messages": [{"role": "user", "content": user_message}]
-            },
-            timeout=40
-        )
-        r.raise_for_status()
-        data = r.json()
-        raw_text = data["content"][0]["text"].strip()
-
-        match = re.search(r'(TICKER_SIGNALS:[^\n\r]+)', raw_text, re.IGNORECASE)
-        if match:
-            signal_line = match.group(1).strip().upper()
-            logger.info("✅ Claude Signal: %s", signal_line)
-            return signal_line
-
-        return "TICKER_SIGNALS:NONE"
-
-    except Exception as e:
-        logger.error("Claude API Fehler: %s", e)
-        return "TICKER_SIGNALS:NONE"
 
 
 def get_market_context() -> tuple[str, str]:

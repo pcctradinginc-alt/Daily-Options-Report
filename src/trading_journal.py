@@ -802,9 +802,9 @@ def resolve_open_trades(cfg: dict, max_marks: int = 60) -> int:
                 bid = q.get("bid")
                 if bid and bid > 0:
                     mark = float(bid)
-                elif q.get("mid"):
+                elif not cfg.get("strict_bid") and q.get("mid"):
                     mark = float(q["mid"])
-                elif q.get("last"):
+                elif not cfg.get("strict_bid") and q.get("last"):
                     mark = float(q["last"])
 
         # Ohne neuen Mark und nicht abgelaufen: offen lassen, nächster Lauf.
@@ -828,7 +828,9 @@ def resolve_open_trades(cfg: dict, max_marks: int = 60) -> int:
         exit_ret = None
 
         if ret is not None and mark is not None:
-            if ret >= tp * 100.0:
+            if cfg.get("strict_bid") and exp_str == now.date().isoformat():
+                exit_reason, is_win, exit_ret = "EXPIRY_DAY_BID", int(ret > 0), ret
+            elif ret >= tp * 100.0:
                 exit_reason, is_win, exit_ret = "TP", 1, ret
             elif ret <= -sl * 100.0:
                 exit_reason, is_win, exit_ret = "SL", 0, ret
@@ -849,7 +851,7 @@ def resolve_open_trades(cfg: dict, max_marks: int = 60) -> int:
 
         if expired and exit_reason is None:
             final_ret = ret if ret is not None else r["last_return_pct"]
-            if final_ret is None:
+            if final_ret is None or cfg.get("strict_bid"):
                 con.execute(
                     "UPDATE trade_resolutions SET status='expired_no_data', last_mark_at=?, "
                     "marks_json=? WHERE resolution_id=?",

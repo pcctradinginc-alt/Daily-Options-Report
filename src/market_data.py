@@ -912,7 +912,7 @@ def process_ticker(ticker, direction, earnings_list, cfg, target_dte: int = 21) 
                 "_no_trade_reason": "ETF ohne Preis",
             }
 
-        bullish, bearish, buzz, sent_fallback = get_sentiment(ticker, change_pct, finnhub_key)
+        bullish, bearish, buzz, sent_fallback = get_sentiment(ticker, change_pct, "")
         sentiment_reaction = classify_sentiment_price_reaction(direction, bullish, bearish, change_pct, sent_fallback)
 
         history_validation = validate_ohlcv_history(closes, volumes)

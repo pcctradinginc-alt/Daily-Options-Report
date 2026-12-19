@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-import main
+import legacy_v1 as main
 import market_data
 import research
 import trading_journal as db

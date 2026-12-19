@@ -9,3 +9,4 @@ joblib>=1.4
 # Optional: bevorzugter Gradient-Boosting-Estimator des ML-Predictors. Fehlt das Paket,
 # fällt ml_predictor automatisch auf sklearn HistGradientBoosting zurück (kein harter Bruch).
 xgboost>=2.0
+cryptography>=44,<50

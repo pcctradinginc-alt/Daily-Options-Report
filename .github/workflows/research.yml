@@ -1,11 +1,11 @@
 name: Options research
 on:
   schedule:
-    - cron: '37 15 * * 1-5'
+    - cron: '27 15,17,19 * * 1-5'
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/research.yml']
+    paths: ['.github/workflows/research.yml', 'src/**', 'requirements-study.txt']
 
 permissions:
   contents: write
@@ -17,31 +17,44 @@ jobs:
   research:
     if: github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install requests feedparser 'exchange-calendars>=4.5,<5' pytest
-      - run: python -m pytest -q tests/test_research.py
-      - name: Scan and mark open paper trades
+      - run: python -m pip install -r requirements-study.txt pytest
+      - run: python -m pytest -q tests/test_study.py
+      - name: Observe and verify encrypted ledger
         id: scan
         env:
           TRADIER_TOKEN: ${{ secrets.TRADIER_TOKEN }}
-          FINNHUB_KEY: ${{ secrets.FINNHUB_KEY }}
-          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-        run: python src/main.py
-      - name: Persist validated ledger even if new signals failed
-        if: always() && steps.scan.outcome != 'skipped' && !cancelled()
+          RESEARCH_KEY: ${{ secrets.RESEARCH_KEY }}
+          PREVIOUS_RESEARCH_KEY: ${{ secrets.PREVIOUS_RESEARCH_KEY }}
+          MODE: ${{ github.event_name == 'push' && 'probe' || 'scan' }}
         run: |
-          PYTHONPATH=src JOURNAL_DB_PATH="$RUNNER_TEMP/check.db" python -c 'from pathlib import Path; from research import restore; restore(Path("research"))'
-          git add -- research/*.jsonl research/manifest.json research/README.md
+          set +e
+          python src/main.py --mode "$MODE"
+          code=$?
+          set -e
+          if [[ "$code" != 0 && "$code" != 2 ]]; then exit "$code"; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Commit encrypted observations and aggregate dashboard
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- research/v2 research/README.md
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m "Update simulated options ledger #${{ github.run_number }}"
+          git commit -m "Update options study ${{ github.run_number }}"
+          gh auth setup-git
           git pull --rebase origin main
           git push origin HEAD:main
+      - name: Flag incomplete snapshot
+        if: steps.scan.outputs.code == '2'
+        run: exit 1

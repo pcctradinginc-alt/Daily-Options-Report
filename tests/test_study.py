@@ -308,3 +308,120 @@ def test_put_does_not_treat_missing_spot_as_profit():
 
     assert not _target_move_ok("PUT", 100, 0, 1)
     assert not _target_move_ok("PUT", 100, None, 1)
+
+
+def test_revision_requires_distinct_houses_and_consistency():
+    from extensions import clusters, revisions
+
+    articles = [
+        dict(title=x, published=START.utctimetuple())
+        for x in (
+            "Morgan Stanley upgrades Intel",
+            "Morgan Stanley raises Intel price target",
+            "UBS upgrades Intel",
+            "Citi may upgrade Intel",
+            "Ford and Intel upgraded by Baird",
+        )
+    ]
+    a = revisions(articles, obs.COMPANIES, TS)
+    assert len(a) == 2
+    assert clusters(a, TS) == {"INTC": (1, 0)}
+    assert not clusters(a[:1] * 2, TS)
+    assert not clusters(a + [("INTC", "citi", -1, TS)], TS)
+    assert not clusters(a, TS + 25 * 3600)
+    assert not clusters(a, TS - 1)
+
+
+def test_historical_payoff_after_cost_and_split_filter():
+    from extensions import relative_value
+
+    c = dict(dte=30, side="call", strike=10, entry=0.5)
+    assert relative_value(c, 10, [10] * 161, st.FEE, st.SLIP) == -1
+    assert (
+        relative_value(c, 10, [10 * 1.005**i for i in range(161)], st.FEE, st.SLIP) > 0
+    )
+    assert relative_value(c, 10, [10] * 60, st.FEE, st.SLIP) is None
+    assert relative_value(c, 10, [10] * 80 + [5] * 81, st.FEE, st.SLIP) is None
+
+
+def test_strict_pre_event_iv_and_delayed_entry():
+    from extensions import context
+
+    snap = sample()
+    info = snap["universe"]["ABC"]
+    c = st.choose(info["options"], 30, 0.50, "call")
+    c.update(spread=0.015, relative=0.2)
+    news = {"ABC": {"C": (1, 2)}}
+    state = st.empty()
+
+    def build(hours, iv):
+        state["history"].append(
+            dict(
+                ts=TS - hours * 3600,
+                prices={"ABC": dict(spot=9.95, iv={c["symbol"]: iv})},
+            )
+        )
+
+    build(1, 0.70)
+    assert not context(state, news, "ABC", TS, 10, {})
+    build(3, 0.35)
+    state["history"].reverse()
+    info["context"] = context(state, news, "ABC", TS, 10, {"ABC": (1, 3)})
+    picks = st.select(snap["slot"], snap["universe"], "base")
+    assert picks["H"]["pre_iv"] == 0.35
+    assert picks["I"]["pre_move"] == pytest.approx(10 / 9.95 - 1)
+    assert picks["G"]["relative"] == 0.2 and picks["K"]["ticker"] == "ABC"
+    c["iv"] = 0.33
+    picks = st.select(snap["slot"], snap["universe"], "base")
+    assert "H" not in picks and "I" not in picks
+    c["iv"] = 0.25
+    c["spread"] = 0.02
+    picks = st.select(snap["slot"], snap["universe"], "base")
+    assert "I" not in picks and "G" not in picks
+
+
+def test_peer_signal_requires_unambiguous_direction_and_no_own_event():
+    from extensions import context
+
+    news = {"NVDA": {"D": (-1, 5)}}
+    assert context(st.empty(), news, "INTC", TS, 30, {})["J"] == (-1, 5, "NVDA")
+    assert "J" not in context(
+        st.empty(), dict(news, AMD={"C": (1, 3)}), "INTC", TS, 30, {}
+    )
+    assert "J" not in context(
+        st.empty(), dict(news, INTC={"C": (1, 3)}), "INTC", TS, 30, {}
+    )
+
+
+def test_stock_same_notional_and_funding():
+    from extensions import equity_result
+
+    t = dict(stock_open=dict(bid=10, ask=10.1), side="call", opened=TS, entry=1.01)
+    q = dict(stock=dict(bid=11.1, ask=11.2))
+    assert equity_result(t, q, TS + 86400) == 10
+    t.update(side="put", entry=1)
+    assert equity_result(t, q, TS + 86400) == pytest.approx(-12 - 3 / 365, abs=0.0001)
+    assert equity_result(t, {}, TS + 86400) is None
+
+
+def test_encrypted_signal_replay_with_stock_and_exit_iv(tmp_path, monkeypatch):
+    (tmp_path / "HEAD").write_text("initial")
+    monkeypatch.setenv("RESEARCH_KEY", "c" * 32)
+    key = ledger.vault()
+    snap = sample()
+    p = snap["universe"]["ABC"]
+    p.update(stock=dict(bid=9.99, ask=10.01), context=dict(J=[1, 3, "NVDA"], K=[1, 2]))
+    ledger.append(tmp_path, key, "initial", snap)
+    state, head = ledger.load(tmp_path, key)
+    nxt = sample(2)
+    nxt["marks"] = {
+        t["symbol"]: dict(bid=1.8, spot=11, iv=0.15, stock=dict(bid=10.99, ask=11.01))
+        for t in state["active"]
+    }
+    ledger.append(tmp_path, key, head, nxt)
+    recovered, _ = ledger.load(tmp_path, key)
+    t = next(t for t in recovered["trades"] if t["book"] == "J/base")
+    assert t["stock_net"] > 0 and t["end_iv"] == 0.15
+    output = perf.report(recovered)
+    assert "J · IV mindestens 5 Punkte gefallen" in output and "| J | 1 | 0 |" in output
+    assert "NVDA" not in output and "ABC" not in output

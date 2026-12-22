@@ -1,6 +1,6 @@
 # Optionsforschung · v2.1
 
-Stand vor dem ersten Börsenlauf UTC · 0 Beobachtungen · 0 mit Datenlücken
+Stand 2026-12-22-1927 UTC · 1 Beobachtungen · 0 mit Datenlücken
 
 ## Rangfolge nach durchschnittlichem Nettoergebnis
 
@@ -109,6 +109,9 @@ Noch keine auswertbaren Korrelationspaare.
 
 | Gruppe | Abschlüsse | Ø netto | Netto | Profitfaktor |
 |---|---:|---:|---:|---:|
+| E/d30 | 0 | – | 0.00 | – |
+| F/60d | 0 | – | 0.00 | – |
+| F/d30 | 0 | – | 0.00 | – |
 
 ## Richtung, Marktphase, Uhrzeit, Meldungen, Spread und IV · Basis
 
@@ -117,4 +120,6 @@ Noch keine auswertbaren Korrelationspaare.
 
 ## Datenqualität
 
-Noch keine Beobachtungen. Keine Aussage über Gewinn oder Verlust möglich.
+Zuletzt 154 Meldungen und 0 Unternehmen mit Ereignis. 2050 Kontrakte geprüft, 4 Basiswerte mit Kandidaten.
+
+Durch VIX gesperrte Beobachtungen 0. Fehler je Quelle über alle Läufe {}.
